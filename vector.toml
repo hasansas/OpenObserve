@@ -1,0 +1,106 @@
+data_dir = "/var/lib/vector"
+
+[sources.winston_files]
+type = "file"
+# Follow current files and size rotations. Compressed archives need controlled
+# backfill: reading both a file and its new gzip inode can duplicate events.
+include = ["/var/log/winston/*.log", "/var/log/winston/*.log.[0-9]*"]
+exclude = ["/var/log/winston/*.gz"]
+read_from = "beginning"
+glob_minimum_cooldown_ms = 1000
+ignore_checkpoints = ${VECTOR_IGNORE_CHECKPOINTS:-false}
+max_line_bytes = ${VECTOR_MAX_LINE_BYTES:-1048576}
+offset_key = "file_offset"
+
+[sources.winston_files.fingerprint]
+strategy = "device_and_inode"
+
+[transforms.parse_winston]
+type = "remap"
+inputs = ["winston_files"]
+source = '''
+  received_at = now()
+  source_file = .file
+  source_host = .host
+  source_offset = .file_offset
+  raw = to_string(.message) ?? ""
+  parsed, json_error = parse_json(raw)
+
+  if json_error == null && is_object(parsed) {
+    . = merge(., object!(parsed))
+    .parse_error = false
+    del(.parse_error_reason)
+  } else {
+    .message = raw
+    .raw_log = raw
+    .level = "unknown"
+    .parse_error = true
+    .parse_error_reason = if json_error != null { "invalid_json" } else { "json_is_not_an_object" }
+  }
+
+  # Set trusted pipeline metadata after merging the application record.
+  .service = get_env_var("LOG_SERVICE") ?? "restful-api"
+  .environment = get_env_var("LOG_ENVIRONMENT") ?? "local"
+  .log_file = source_file
+  .source_host = source_host
+  .file_offset = source_offset
+  .pipeline_received_at = received_at
+  ._timestamp = received_at
+  .timestamp_source = "received"
+  .timestamp_parse_error = false
+  del(.timestamp_parse_error_reason)
+
+  if !.parse_error {
+    if is_string(.timestamp) {
+      timestamp_text = string!(.timestamp)
+      event_time, time_error = parse_timestamp(timestamp_text, format: "%+")
+      if time_error != null {
+        zone = get_env_var("LOG_TIMEZONE") ?? "Asia/Jakarta"
+        event_time, time_error = parse_timestamp(timestamp_text, format: "%Y-%m-%d %H:%M:%S%.f", timezone: zone)
+      }
+      if time_error == null {
+        ._timestamp = event_time
+        .timestamp_source = "application"
+      } else {
+        .timestamp_parse_error = true
+        .timestamp_parse_error_reason = "invalid_timestamp"
+      }
+    } else {
+      .timestamp_parse_error = true
+      .timestamp_parse_error_reason = "missing_or_non_string_timestamp"
+    }
+  }
+
+  # Stable scalar columns for queries; retain original error/request objects.
+  .status_code = to_int(.statusCode) ?? null
+  .error_message = to_string(.error.message) ?? null
+  .error_name = to_string(.error.name) ?? null
+  .error_stack = to_string(.error.stack) ?? null
+  .request_method = to_string(.request.method) ?? null
+  .request_url = to_string(.request.url) ?? null
+  .request_user_id = to_string(.request.userId) ?? null
+  .request_id = to_string(.requestId) ?? to_string(.request.requestId) ?? null
+'''
+
+[sinks.openobserve]
+type = "http"
+inputs = ["parse_winston"]
+uri = "${OPENOBSERVE_INGEST_URL}"
+method = "post"
+encoding.codec = "json"
+# Keep the HTTP JSON encoder's array framing for OpenObserve's _json endpoint.
+encoding.timestamp_format = "rfc3339"
+healthcheck.enabled = true
+healthcheck.uri = "${OPENOBSERVE_HEALTHCHECK_URL:-http://openobserve:5080/healthz}"
+auth.strategy = "basic"
+auth.user = "${OPENOBSERVE_INGEST_USER}"
+auth.password = "${OPENOBSERVE_INGEST_PASSWORD}"
+acknowledgements.enabled = true
+batch.max_bytes = ${VECTOR_BATCH_MAX_BYTES:-1048576}
+batch.timeout_secs = ${VECTOR_BATCH_TIMEOUT_SECS:-1}
+request.timeout_secs = ${VECTOR_REQUEST_TIMEOUT_SECS:-30}
+
+[sinks.openobserve.buffer]
+type = "disk"
+max_size = ${VECTOR_BUFFER_MAX_BYTES:-536870912}
+when_full = "block"

@@ -1,0 +1,79 @@
+name: ${COMPOSE_PROJECT_NAME:-openobserve}
+
+services:
+  openobserve:
+    image: ${OPENOBSERVE_IMAGE:-public.ecr.aws/zinclabs/openobserve:v1.1.1}
+    container_name: ${OPENOBSERVE_CONTAINER_NAME:-openobserve}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    stop_grace_period: 30s
+    ports:
+      - "${OPENOBSERVE_HOST:-127.0.0.1}:${OPENOBSERVE_PORT:-5080}:5080"
+    environment:
+      ZO_ROOT_USER_EMAIL: ${ZO_ROOT_USER_EMAIL:?Set ZO_ROOT_USER_EMAIL in .env}
+      ZO_ROOT_USER_PASSWORD: ${ZO_ROOT_USER_PASSWORD:?Set ZO_ROOT_USER_PASSWORD in .env}
+      ZO_DATA_DIR: /data
+      ZO_HTTP_PORT: "5080"
+      ZO_INGEST_ALLOWED_UPTO: ${OPENOBSERVE_INGEST_MAX_AGE_HOURS:-720}
+      # Keep existing history by default. Shorter retention can delete old data.
+      ZO_COMPACT_DATA_RETENTION_DAYS: ${OPENOBSERVE_RETENTION_DAYS:-3650}
+      ZO_TELEMETRY: ${OPENOBSERVE_TELEMETRY:-false}
+    volumes:
+      - type: bind
+        source: ${OPENOBSERVE_DATA_DIR:-./oo-data}
+        target: /data
+        bind:
+          create_host_path: false
+    logging: &container_logging
+      driver: json-file
+      options:
+        max-size: ${DOCKER_LOG_MAX_SIZE:-10m}
+        max-file: "${DOCKER_LOG_MAX_FILES:-3}"
+
+  vector:
+    image: ${VECTOR_IMAGE:-timberio/vector:0.59.0-alpine}
+    container_name: ${VECTOR_CONTAINER_NAME:-vector}
+    command: ["--config", "/etc/vector/vector.toml"]
+    restart: ${RESTART_POLICY:-unless-stopped}
+    stop_grace_period: 60s
+    depends_on:
+      - openobserve
+    environment:
+      VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"
+      OPENOBSERVE_INGEST_URL: http://openobserve:5080/api/${OPENOBSERVE_ORG:-default}/${OPENOBSERVE_STREAM:-winston_logs}/_json
+      OPENOBSERVE_HEALTHCHECK_URL: http://openobserve:5080/healthz
+      OPENOBSERVE_INGEST_USER: ${OPENOBSERVE_INGEST_USER:-${ZO_ROOT_USER_EMAIL:?Set ZO_ROOT_USER_EMAIL}}
+      OPENOBSERVE_INGEST_PASSWORD: ${OPENOBSERVE_INGEST_PASSWORD:-${ZO_ROOT_USER_PASSWORD:?Set ZO_ROOT_USER_PASSWORD}}
+      LOG_SERVICE: ${LOG_SERVICE:-restful-api}
+      LOG_ENVIRONMENT: ${LOG_ENVIRONMENT:-local}
+      LOG_TIMEZONE: ${LOG_TIMEZONE:-Asia/Jakarta}
+      VECTOR_MAX_LINE_BYTES: ${VECTOR_MAX_LINE_BYTES:-1048576}
+      VECTOR_IGNORE_CHECKPOINTS: ${VECTOR_IGNORE_CHECKPOINTS:-false}
+      VECTOR_BUFFER_MAX_BYTES: ${VECTOR_BUFFER_MAX_BYTES:-536870912}
+      VECTOR_BATCH_MAX_BYTES: ${VECTOR_BATCH_MAX_BYTES:-1048576}
+      VECTOR_BATCH_TIMEOUT_SECS: ${VECTOR_BATCH_TIMEOUT_SECS:-1}
+      VECTOR_REQUEST_TIMEOUT_SECS: ${VECTOR_REQUEST_TIMEOUT_SECS:-30}
+    volumes:
+      - type: bind
+        source: ${LOG_DIR:?Set LOG_DIR to the existing application logs directory}
+        target: /var/log/winston
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./vector.toml
+        target: /etc/vector/vector.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./vector-tests.toml
+        target: /etc/vector/vector-tests.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VECTOR_DATA_DIR:-./vector-data}
+        target: /var/lib/vector
+        bind:
+          create_host_path: false
+    logging: *container_logging
