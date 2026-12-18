@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+oo-data/
+vector-data/
+state-backups/
+__pycache__/

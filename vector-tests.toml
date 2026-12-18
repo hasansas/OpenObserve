@@ -1,0 +1,119 @@
+# Synthetic transform tests: no source files read and no events sent to sinks.
+[[tests]]
+name = "Winston WIB time, fields, and trusted labels"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "log"
+[tests.inputs.log_fields]
+message = '{"timestamp":"2026-12-18 10:15:00","level":"error","message":"API Error","statusCode":500,"error":{"name":"DatabaseError","message":"permission denied","stack":"example stack"},"request":{"method":"POST","url":"/test","userId":42},"service":"untrusted"}'
+file = "/var/log/winston/test.log"
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.message, "API Error")
+assert_eq!(.status_code, 500)
+assert_eq!(.error_message, "permission denied")
+assert_eq!(.request_user_id, "42")
+assert_eq!(.log_file, "/var/log/winston/test.log")
+assert_eq!(.service, get_env_var("LOG_SERVICE") ?? "restful-api")
+assert_eq!(._timestamp, parse_timestamp!("2026-12-18T03:15:00Z", format: "%+"))
+assert_eq!(.parse_error, false)
+assert_eq!(.timestamp_parse_error, false)
+'''
+
+[[tests]]
+name = "RFC3339 timestamp with offset and milliseconds"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = '{"timestamp":"2026-12-18T10:15:00.123+07:00","message":"example","requestId":"req-example"}'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(._timestamp, parse_timestamp!("2026-12-18T03:15:00.123Z", format: "%+"))
+assert_eq!(.request_id, "req-example")
+assert_eq!(.timestamp_source, "application")
+'''
+
+[[tests]]
+name = "Local timestamp with milliseconds"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = '{"timestamp":"2026-12-18 10:15:00.123","message":"example"}'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(._timestamp, parse_timestamp!("2026-12-18T03:15:00.123Z", format: "%+"))
+assert_eq!(.timestamp_parse_error, false)
+'''
+
+[[tests]]
+name = "Invalid JSON is retained and flagged"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = 'not-json-example'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.raw_log, "not-json-example")
+assert_eq!(.parse_error, true)
+assert_eq!(.parse_error_reason, "invalid_json")
+assert_eq!(.timestamp_source, "received")
+'''
+
+[[tests]]
+name = "JSON array is retained as a parse error"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = '[1,2,3]'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.parse_error, true)
+assert_eq!(.parse_error_reason, "json_is_not_an_object")
+'''
+
+[[tests]]
+name = "Invalid application time falls back explicitly"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = '{"timestamp":"not-a-date","level":"error","message":"example"}'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.parse_error, false)
+assert_eq!(.timestamp_parse_error, true)
+assert_eq!(.timestamp_source, "received")
+assert_eq!(.message, "example")
+'''
+
+[[tests]]
+name = "Missing application time is flagged"
+[[tests.inputs]]
+insert_at = "parse_winston"
+type = "raw"
+value = '{"message":"example"}'
+[[tests.outputs]]
+extract_from = "parse_winston"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.timestamp_parse_error, true)
+assert_eq!(.timestamp_parse_error_reason, "missing_or_non_string_timestamp")
+'''
